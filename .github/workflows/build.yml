@@ -8,7 +8,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
 
@@ -18,44 +18,28 @@ jobs:
           sudo apt-get install -y -qq clang lld llvm libssl-dev libxml2-dev \
             libz-dev libbz2-dev liblzma-dev patch python3 zip unzip xz-utils
 
-      - name: Download iPhoneOS SDK (with timeout)
+      - name: Sparse checkout iPhoneOS SDK
         run: |
-          set -x
+          set -e
           cd /tmp
-          # 直连 GitHub Releases 上的 osxcross SDK 包（体积小、稳定）
-          URLS="
-          https://github.com/joseluisq/macosx-sdks/releases/download/12.3/iPhoneOS15.4.sdk.tar.xz
-          https://github.com/xybp888/iOS-SDKs/raw/master/iPhoneOS15.4.sdk.tar.xz
-          "
-          OK=0
-          for u in $URLS; do
-            echo "== try $u"
-            if curl -L --retry 1 --connect-timeout 20 --max-time 240 -o sdk.tar.xz "$u"; then
-              SIZE=$(stat -c%s sdk.tar.xz 2>/dev/null || echo 0)
-              echo "downloaded $SIZE bytes"
-              if [ "$SIZE" -gt 1000000 ]; then OK=1; break; fi
-            fi
-          done
-          if [ "$OK" = "1" ]; then
-            tar -xf sdk.tar.xz -C /tmp || true
-            find /tmp -maxdepth 3 -type d -name "iPhoneOS*.sdk" | head
-          else
-            echo "SDK download failed"
-          fi
-
-      - name: Locate SDK
-        id: sdk
-        run: |
-          FOUND=$(find /tmp -maxdepth 4 -type d -name "iPhoneOS*.sdk" 2>/dev/null | head -1)
-          echo "SDKPATH=$FOUND" >> $GITHUB_OUTPUT
-          if [ -n "$FOUND" ]; then echo "OK=1" >> $GITHUB_OUTPUT; else echo "OK=0" >> $GITHUB_OUTPUT; fi
+          rm -rf sdkrepo
+          git init -q sdkrepo
+          cd sdkrepo
+          git remote add origin https://github.com/xybp888/iOS-SDKs.git
+          git config core.sparseCheckout true
+          echo "iPhoneOS15.5.sdk/*" > .git/info/sparse-checkout
+          git config core.compression 0
+          timeout 900 git fetch --depth 1 origin master
+          git checkout -q FETCH_HEAD
+          echo "=== SDK 内容 ==="
+          ls -la /tmp/sdkrepo/iPhoneOS15.5.sdk | head
+          du -sh /tmp/sdkrepo/iPhoneOS15.5.sdk
 
       - name: Compile
-        if: steps.sdk.outputs.OK == '1'
         run: |
-          SDK="${{ steps.sdk.outputs.SDKPATH }}"
-          echo "SDK=$SDK"
-          ls "$SDK" | head
+          SDK=/tmp/sdkrepo/iPhoneOS15.5.sdk
+          test -d "$SDK/System/Library/Frameworks" || { echo "SDK 不完整"; exit 1; }
+          echo "SDK ok"
           clang -target arm64-apple-ios15.0 \
                 -isysroot "$SDK" \
                 -dynamiclib -fobjc-arc -O2 \
@@ -63,13 +47,13 @@ jobs:
                 -framework Foundation -framework Security -framework UIKit \
                 -undefined dynamic_lookup \
                 -install_name @executable_path/SuyouUnlimited.dylib \
-                SuyouUnlimited.m -o SuyouUnlimited.dylib 2>&1 | tail -30
-          file SuyouUnlimited.dylib 2>/dev/null || echo "BUILD FAILED"
+                SuyouUnlimited.m -o SuyouUnlimited.dylib 2>&1 | tail -40
+          ls -lh SuyouUnlimited.dylib
+          file SuyouUnlimited.dylib
 
       - name: Upload
-        if: steps.sdk.outputs.OK == '1'
         uses: actions/upload-artifact@v4
         with:
           name: SuyouUnlimited-dylib
           path: SuyouUnlimited.dylib
-          if-no-files-found: warn
+          retention-days: 90
