@@ -8,78 +8,68 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install dependencies
+      - name: Install deps
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq clang lld llvm libssl-dev libxml2-dev \
-            libz-dev libbz2-dev liblzma-dev libcurl4-openssl-dev \
-            patch python3 zip unzip xz-utils git make
+            libz-dev libbz2-dev liblzma-dev patch python3 zip unzip xz-utils
 
-      - name: Fetch iPhoneOS SDK
+      - name: Download iPhoneOS SDK (with timeout)
         run: |
+          set -x
           cd /tmp
-          # 公开的 iPhoneOS SDK 打包（无版权争议的部分工具链镜像）
-          for URL in \
-            "https://github.com/xybp888/iOS-SDKs/archive/refs/heads/master.zip" \
-            "https://github.com/phracker/MacOSX-SDKs/archive/refs/heads/master.zip"
-          do
-            echo "try $URL"
-            curl -L --retry 2 --max-time 180 -o sdk.zip "$URL" && break || true
+          # 直连 GitHub Releases 上的 osxcross SDK 包（体积小、稳定）
+          URLS="
+          https://github.com/joseluisq/macosx-sdks/releases/download/12.3/iPhoneOS15.4.sdk.tar.xz
+          https://github.com/xybp888/iOS-SDKs/raw/master/iPhoneOS15.4.sdk.tar.xz
+          "
+          OK=0
+          for u in $URLS; do
+            echo "== try $u"
+            if curl -L --retry 1 --connect-timeout 20 --max-time 240 -o sdk.tar.xz "$u"; then
+              SIZE=$(stat -c%s sdk.tar.xz 2>/dev/null || echo 0)
+              echo "downloaded $SIZE bytes"
+              if [ "$SIZE" -gt 1000000 ]; then OK=1; break; fi
+            fi
           done
-          ls -lh sdk.zip 2>/dev/null || echo "download failed"
-          unzip -q sdk.zip -d /tmp/sdks 2>/dev/null || true
-          find /tmp/sdks -maxdepth 3 -type d -name "*.sdk" 2>/dev/null | head -10
+          if [ "$OK" = "1" ]; then
+            tar -xf sdk.tar.xz -C /tmp || true
+            find /tmp -maxdepth 3 -type d -name "iPhoneOS*.sdk" | head
+          else
+            echo "SDK download failed"
+          fi
 
       - name: Locate SDK
         id: sdk
         run: |
-          FOUND=$(find /tmp/sdks -maxdepth 4 -type d -name "iPhoneOS*.sdk" 2>/dev/null | head -1)
-          echo "found=$FOUND"
-          if [ -n "$FOUND" ]; then
-            echo "SDKPATH=$FOUND" >> $GITHUB_OUTPUT
-            echo "OK" >> $GITHUB_OUTPUT
-          else
-            echo "MISSING" >> $GITHUB_OUTPUT
-          fi
+          FOUND=$(find /tmp -maxdepth 4 -type d -name "iPhoneOS*.sdk" 2>/dev/null | head -1)
+          echo "SDKPATH=$FOUND" >> $GITHUB_OUTPUT
+          if [ -n "$FOUND" ]; then echo "OK=1" >> $GITHUB_OUTPUT; else echo "OK=0" >> $GITHUB_OUTPUT; fi
 
-      - name: Compile (osxcross-style, cross target arm64-apple-ios)
-        if: steps.sdk.outputs.OK == 'OK'
+      - name: Compile
+        if: steps.sdk.outputs.OK == '1'
         run: |
           SDK="${{ steps.sdk.outputs.SDKPATH }}"
-          echo "using $SDK"
+          echo "SDK=$SDK"
+          ls "$SDK" | head
           clang -target arm64-apple-ios15.0 \
                 -isysroot "$SDK" \
-                -dynamiclib \
-                -fobjc-arc \
-                -O2 \
+                -dynamiclib -fobjc-arc -O2 \
                 -F"$SDK/System/Library/Frameworks" \
-                -framework Foundation \
-                -framework Security \
-                -framework UIKit \
+                -framework Foundation -framework Security -framework UIKit \
                 -undefined dynamic_lookup \
                 -install_name @executable_path/SuyouUnlimited.dylib \
-                SuyouUnlimited.m \
-                -o SuyouUnlimited.dylib 2>&1 | tail -40
-          ls -lh SuyouUnlimited.dylib || echo "build failed"
+                SuyouUnlimited.m -o SuyouUnlimited.dylib 2>&1 | tail -30
+          file SuyouUnlimited.dylib 2>/dev/null || echo "BUILD FAILED"
 
-      - name: Report
-        run: |
-          if [ -f SuyouUnlimited.dylib ]; then
-            file SuyouUnlimited.dylib
-            echo "=== BUILD OK ==="
-          else
-            echo "=== BUILD FAILED: no iPhoneOS SDK available ==="
-            echo "需要改用 macOS runner"
-          fi
-
-      - name: Upload artifact
-        if: steps.sdk.outputs.OK == 'OK'
+      - name: Upload
+        if: steps.sdk.outputs.OK == '1'
         uses: actions/upload-artifact@v4
         with:
           name: SuyouUnlimited-dylib
           path: SuyouUnlimited.dylib
           if-no-files-found: warn
-          retention-days: 90
