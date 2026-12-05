@@ -41,6 +41,7 @@ jobs:
           test -d "$SDK/System/Library/Frameworks" || { echo "SDK 不完整"; exit 1; }
           echo "SDK ok"
           clang -target arm64-apple-ios15.0 \
+                -fuse-ld=lld \
                 -isysroot "$SDK" \
                 -dynamiclib -fobjc-arc -O2 \
                 -F"$SDK/System/Library/Frameworks" \
