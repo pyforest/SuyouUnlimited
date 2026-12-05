@@ -101,6 +101,8 @@ static NSData *rewriteResponse(NSData *data) {
 
     __block BOOL changed = NO;
     __block void (^deep)(id);
+    void (^recurse)(id);
+    __block void (^deepRef)(id);
     deep = ^(id n) {
         if ([n isKindOfClass:[NSMutableDictionary class]]) {
             NSMutableDictionary *d = n;
@@ -114,13 +116,18 @@ static NSData *rewriteResponse(NSData *data) {
                 } else if ([k isEqualToString:@"banned"] && isNum) {
                     d[k] = @(0); changed = YES;
                 } else {
-                    deep(v);
+                    if (deepRef) deepRef(v);
                 }
             }
         } else if ([n isKindOfClass:[NSMutableArray class]]) {
-            for (id e in (NSMutableArray *)n) deep(e);
+            for (id e in (NSMutableArray *)n) {
+                if (deepRef) deepRef(e);
+            }
         }
     };
+    deepRef = deep;
+    recurse = deepRef;
+    (void)recurse;
     deep(root);
 
     if (!changed) return data;
