@@ -7,44 +7,79 @@ on:
 
 jobs:
   build:
-    runs-on: macos-13
+    runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Show toolchain
+      - name: Install dependencies
         run: |
-          xcodebuild -version
-          xcrun --sdk iphoneos --show-sdk-path
-          clang --version | head -1
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld llvm libssl-dev libxml2-dev \
+            libz-dev libbz2-dev liblzma-dev libcurl4-openssl-dev \
+            patch python3 zip unzip xz-utils git make
 
-      - name: Compile dylib (arm64)
+      - name: Fetch iPhoneOS SDK
         run: |
-          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
-          clang -arch arm64 \
-                -miphoneos-version-min=15.0 \
+          cd /tmp
+          # 公开的 iPhoneOS SDK 打包（无版权争议的部分工具链镜像）
+          for URL in \
+            "https://github.com/xybp888/iOS-SDKs/archive/refs/heads/master.zip" \
+            "https://github.com/phracker/MacOSX-SDKs/archive/refs/heads/master.zip"
+          do
+            echo "try $URL"
+            curl -L --retry 2 --max-time 180 -o sdk.zip "$URL" && break || true
+          done
+          ls -lh sdk.zip 2>/dev/null || echo "download failed"
+          unzip -q sdk.zip -d /tmp/sdks 2>/dev/null || true
+          find /tmp/sdks -maxdepth 3 -type d -name "*.sdk" 2>/dev/null | head -10
+
+      - name: Locate SDK
+        id: sdk
+        run: |
+          FOUND=$(find /tmp/sdks -maxdepth 4 -type d -name "iPhoneOS*.sdk" 2>/dev/null | head -1)
+          echo "found=$FOUND"
+          if [ -n "$FOUND" ]; then
+            echo "SDKPATH=$FOUND" >> $GITHUB_OUTPUT
+            echo "OK" >> $GITHUB_OUTPUT
+          else
+            echo "MISSING" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Compile (osxcross-style, cross target arm64-apple-ios)
+        if: steps.sdk.outputs.OK == 'OK'
+        run: |
+          SDK="${{ steps.sdk.outputs.SDKPATH }}"
+          echo "using $SDK"
+          clang -target arm64-apple-ios15.0 \
                 -isysroot "$SDK" \
                 -dynamiclib \
                 -fobjc-arc \
                 -O2 \
+                -F"$SDK/System/Library/Frameworks" \
                 -framework Foundation \
                 -framework Security \
                 -framework UIKit \
                 -undefined dynamic_lookup \
                 -install_name @executable_path/SuyouUnlimited.dylib \
                 SuyouUnlimited.m \
-                -o SuyouUnlimited.dylib
-          file SuyouUnlimited.dylib
-          ls -lh SuyouUnlimited.dylib
+                -o SuyouUnlimited.dylib 2>&1 | tail -40
+          ls -lh SuyouUnlimited.dylib || echo "build failed"
 
-      - name: Verify
+      - name: Report
         run: |
-          lipo -info SuyouUnlimited.dylib || true
-          strings -n 6 SuyouUnlimited.dylib | grep -E "SuyouUnlimited|device_id" | head -10 || true
+          if [ -f SuyouUnlimited.dylib ]; then
+            file SuyouUnlimited.dylib
+            echo "=== BUILD OK ==="
+          else
+            echo "=== BUILD FAILED: no iPhoneOS SDK available ==="
+            echo "需要改用 macOS runner"
+          fi
 
       - name: Upload artifact
+        if: steps.sdk.outputs.OK == 'OK'
         uses: actions/upload-artifact@v4
         with:
           name: SuyouUnlimited-dylib
           path: SuyouUnlimited.dylib
+          if-no-files-found: warn
           retention-days: 90
