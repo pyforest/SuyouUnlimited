@@ -7,7 +7,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-14
+    runs-on: macos-13
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -37,12 +37,10 @@ jobs:
           file SuyouUnlimited.dylib
           ls -lh SuyouUnlimited.dylib
 
-      - name: Verify symbols
+      - name: Verify
         run: |
-          echo "=== strings 检查 ==="
-          strings -n 6 SuyouUnlimited.dylib | grep -E "SuyouUnlimited|device_id|transfer_enable" | head -20 || true
-          echo "=== 架构检查 ==="
           lipo -info SuyouUnlimited.dylib || true
+          strings -n 6 SuyouUnlimited.dylib | grep -E "SuyouUnlimited|device_id" | head -10 || true
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
