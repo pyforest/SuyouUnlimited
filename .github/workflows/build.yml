@@ -1,0 +1,52 @@
+name: Build SuyouUnlimited dylib
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          clang --version | head -1
+
+      - name: Compile dylib (arm64)
+        run: |
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          clang -arch arm64 \
+                -miphoneos-version-min=15.0 \
+                -isysroot "$SDK" \
+                -dynamiclib \
+                -fobjc-arc \
+                -O2 \
+                -framework Foundation \
+                -framework Security \
+                -framework UIKit \
+                -undefined dynamic_lookup \
+                -install_name @executable_path/SuyouUnlimited.dylib \
+                SuyouUnlimited.m \
+                -o SuyouUnlimited.dylib
+          file SuyouUnlimited.dylib
+          ls -lh SuyouUnlimited.dylib
+
+      - name: Verify symbols
+        run: |
+          echo "=== strings 检查 ==="
+          strings -n 6 SuyouUnlimited.dylib | grep -E "SuyouUnlimited|device_id|transfer_enable" | head -20 || true
+          echo "=== 架构检查 ==="
+          lipo -info SuyouUnlimited.dylib || true
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SuyouUnlimited-dylib
+          path: SuyouUnlimited.dylib
+          retention-days: 90
